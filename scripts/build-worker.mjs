@@ -20,6 +20,8 @@ const entryPoints = {
   "jobs-migrate": "worker/migrate-cli.ts",
   "ops-checkpoint": "scripts/ops-checkpoint.ts",
   "payouts-reencrypt": "scripts/payouts-reencrypt.ts",
+  "grant-admin": "scripts/grant-admin.ts",
+  "categories-sync": "scripts/categories-sync.ts",
 };
 
 await build({

@@ -31,6 +31,27 @@ const json = (value: unknown) =>
 type Create<T> = T extends { createMany(args: { data: infer D }): unknown } ? D : never;
 const rows = <T>(data: Record<string, unknown>[]) => data as unknown as Create<T>;
 
+/**
+ * B15: puts the launch categories (lib/data/categories.ts) into a database that has none or older copies: inserts
+ * missing ones and updates the rest by slug, in one transaction; never deletes (items point at them). A new staging
+ * or production database is migrated but never seeded, so without this no item could be posted. Run on every
+ * deploy by the migrate step (`npm run categories:sync`, infra/deploy/migrate.sh). Safe to run again.
+ */
+export async function syncLaunchCategories(client: PrismaClient): Promise<{ inserted: number; updated: number }> {
+  return client.$transaction(async (tx) => {
+    const existing = new Set((await tx.category.findMany({ select: { slug: true } })).map((c) => c.slug));
+    let inserted = 0;
+    let updated = 0;
+    for (const [index, category] of categories.entries()) {
+      const { slug, ...columns } = toCategoryColumns(category, index);
+      await tx.category.upsert({ where: { slug }, create: { slug, ...columns }, update: columns });
+      if (existing.has(slug)) updated += 1;
+      else inserted += 1;
+    }
+    return { inserted, updated };
+  });
+}
+
 export async function loadStoreData(
   client: PrismaClient,
   data: SeedData,

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { customRequestSchema, deleteAccountSchema } from "@/lib/validation/more";
 import { changeData, readAll, freshUser, user, withTestDatabase } from "@/test/db";
 import { ConflictError, ForbiddenError, NotFoundError } from "../errors";
-import { byHelpfulness, changeRole, helpfulCounts, toggleHelpful } from "./community-extras";
+import { byHelpfulness, changeRole, grantAdminByCommand, helpfulCounts, toggleHelpful } from "./community-extras";
 import {
   createCustomRequest,
   declineCustomRequest,
@@ -137,6 +137,37 @@ describe("FR-16 role changes", () => {
     await expect(
       changeRole(user("user_customer"), { userId: "user_muted", role: "ADMIN", reason: "Customer tries to promote." }),
     ).rejects.toBeInstanceOf(ForbiddenError);
+  });
+});
+
+describe("B15 FR-16 admin:grant command (first admin of a new database)", () => {
+  it("SEC-A9 makes a confirmed customer an admin, found by email, audited as a system change", async () => {
+    expect(await grantAdminByCommand(" Tharindu@Example.lk ", "First staging admin")).toEqual({
+      userId: "user_applicant",
+      outcome: "granted",
+    });
+    expect((await freshUser("user_applicant")).role).toBe("ADMIN");
+    const row = (await readAll()).auditLog.find(
+      (a) => a.action === "user.role_changed" && a.targetId === "user_applicant",
+    );
+    expect(row).toMatchObject({
+      before: "CUSTOMER",
+      after: "ADMIN",
+      reason: "admin:grant command: First staging admin",
+    });
+    expect(row?.actorId).toBeFalsy();
+    // Running it again changes nothing.
+    expect((await grantAdminByCommand("tharindu@example.lk", "again")).outcome).toBe("already-admin");
+  });
+
+  it("RULE-M5 AU-01 refuses sellers, unconfirmed and unknown accounts", async () => {
+    await expect(grantAdminByCommand("ruwan@example.lk", "seller")).rejects.toBeInstanceOf(ForbiddenError);
+    await changeData((db) => {
+      db.users.find((u) => u.id === "user_applicant")!.emailVerified = false;
+    });
+    await expect(grantAdminByCommand("tharindu@example.lk", "unconfirmed")).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(grantAdminByCommand("nobody@example.lk", "unknown")).rejects.toBeInstanceOf(NotFoundError);
+    expect((await freshUser("user_applicant")).role).toBe("CUSTOMER");
   });
 });
 

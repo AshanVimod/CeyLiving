@@ -4,8 +4,8 @@ import { db, withTx, type Tx } from "../db/tx";
 import { ForbiddenError, NotFoundError } from "../errors";
 import { assertRole, type Actor } from "../permissions";
 import { countVotes, deleteVote, findQuestion, findReview, insertVote, votesFor } from "../repositories/content";
-import { addNotification, deleteSessionsOf, findUserById, updateUser } from "../repositories/people";
-import { assertRateLimit, audit } from "./shared";
+import { addNotification, deleteSessionsOf, findUserByEmail, findUserById, updateUser } from "../repositories/people";
+import { assertRateLimit, audit, WORKER } from "./shared";
 
 /**
  * FR-16: an admin promotes a customer to admin. RULE-M5: never another admin or themselves;
@@ -24,6 +24,34 @@ export async function changeRole(actor: Actor, input: RoleChangeInput): Promise<
     await deleteSessionsOf(tx, target.id); // AU-04: a new role means a fresh sign-in
     await addNotification(tx, target.id, "user.role", "Your account now has admin access", "/admin");
     await audit(tx, actor, "user.role_changed", "USER", target.id, { reason: input.reason, before, after: input.role });
+  });
+}
+
+/**
+ * B15 (FR-16): `npm run admin:grant -- <email>`, the only way to make the first admin of a new database (staging,
+ * production). Run by whoever holds the server; there is no web route. Same rules as changeRole: a confirmed,
+ * undeleted customer only (never a seller, and an admin stays as is), one transaction, every session ended (AU-04),
+ * audited as a system change (SEC-A9) with the reason given.
+ */
+export async function grantAdminByCommand(
+  email: string,
+  reason: string,
+): Promise<{ userId: string; outcome: "granted" | "already-admin" }> {
+  return withTx(async (tx) => {
+    const target = await findUserByEmail(tx, email);
+    if (!target || target.deletedAt) throw new NotFoundError("No account with that email.");
+    if (target.role === "ADMIN") return { userId: target.id, outcome: "already-admin" };
+    if (target.role === "SELLER") throw new ForbiddenError("Sellers change role only when their shop is closed.");
+    if (!target.emailVerified) throw new ForbiddenError("That account hasn’t confirmed its email address yet.");
+    await updateUser(tx, target.id, { role: "ADMIN" });
+    await deleteSessionsOf(tx, target.id);
+    await addNotification(tx, target.id, "user.role", "Your account now has admin access", "/admin");
+    await audit(tx, WORKER, "user.role_changed", "USER", target.id, {
+      reason: `admin:grant command: ${reason}`,
+      before: target.role,
+      after: "ADMIN",
+    });
+    return { userId: target.id, outcome: "granted" };
   });
 }
 

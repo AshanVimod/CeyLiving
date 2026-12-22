@@ -6,6 +6,8 @@
 #   worker       background jobs (pg-boss).
 #   cloudflared  the only way in: an outbound tunnel to Cloudflare. No service publishes a port on the host.
 #   backup       nightly encrypted database dump (profile "ops"; run by the systemd timer, never by `up`).
+#   mailpit      staging only (profile "staging"): catches every staging email, so staging never mails a real person
+#                and the end-to-end journey can read its sign-up link (B15, docs/runbook.md "End-to-end journey").
 #
 # The image comes from CEYLIVING_IMAGE (deploy.sh sets it; locally `npm run docker:build` makes ceyliving:local).
 # Settings come from env/*.env, one file per service so each holds only the secrets it needs (infra/env/*.example,
@@ -97,6 +99,20 @@ services:
     deploy:
       resources:
         limits: { cpus: "0.5", memory: 128m }
+
+  # B15 (D3): staging's inbox. The staging worker sends here (EMAIL_DRIVER=smtp, SMTP_URL=smtp://mailpit:1025,
+  # allowed only with DEPLOY_ENVIRONMENT=staging). Reached only through the staging tunnel, at a hostname behind the
+  # same Cloudflare Access policy as staging. Mail is kept in memory, the newest 500 messages; nothing is published.
+  mailpit:
+    <<: *hardened
+    profiles: [staging]
+    image: axllent/mailpit:v1.33.0
+    environment:
+      MP_MAX_MESSAGES: "500"
+      MP_SMTP_AUTH_ACCEPT_ANY: "false"
+    deploy:
+      resources:
+        limits: { cpus: "0.25", memory: 128m }
 
   backup:
     <<: *hardened

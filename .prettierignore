@@ -1,5 +1,8 @@
 # Generated, local or binary content
 .next/
+.next-e2e/
+test-results/
+playwright-report/
 .data/
 coverage/
 dist/

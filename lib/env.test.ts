@@ -11,6 +11,9 @@ import {
   fieldEncryptionKeys,
   getEnv,
   parseEnv,
+  PAYHERE_DEV_KEYS,
+  standInAllowed,
+  standInsInUse,
   TURNSTILE_TEST_KEYS,
   turnstileKeys,
 } from "./env";
@@ -126,6 +129,7 @@ describe("lib/env", () => {
   it("SEC-A8 production without ENABLE_DEMO_LOGIN parses with demo login off", () => {
     expect(parseEnv(PROD)).toEqual({
       ...PROD,
+      DEPLOY_ENVIRONMENT: "production",
       ENABLE_DEMO_LOGIN: false,
       EMAIL_DRIVER: "smtp",
       EMAIL_FROM: "CeyLiving <no-reply@ceyliving.lk>",
@@ -248,6 +252,7 @@ describe("lib/env", () => {
   it("12.3 an empty value counts as not set", () => {
     expect(parseEnv({ NODE_ENV: "development", ENABLE_DEMO_LOGIN: "", DATABASE_URL: "", SMTP_URL: "" })).toEqual({
       NODE_ENV: "development",
+      DEPLOY_ENVIRONMENT: "production",
       ENABLE_DEMO_LOGIN: false,
       EMAIL_DRIVER: "smtp",
       EMAIL_FROM: "CeyLiving <no-reply@ceyliving.lk>",
@@ -292,5 +297,85 @@ describe("lib/env", () => {
     expect(problems(() => parseEnv({ ...PROD, SITE_URL: "http://ceyliving.lk" }))).toEqual([
       "SITE_URL: must be an https:// address in production",
     ]);
+  });
+});
+
+describe("B15 DEPLOY_ENVIRONMENT (development stand-ins in a production build)", () => {
+  const TEST_TURNSTILE = {
+    TURNSTILE_SITE_KEY: TURNSTILE_TEST_KEYS.siteKey,
+    TURNSTILE_SECRET_KEY: TURNSTILE_TEST_KEYS.secretKey,
+  };
+  const DEV_PAYHERE = {
+    PAYHERE_MERCHANT_ID: PAYHERE_DEV_KEYS.merchantId,
+    PAYHERE_MERCHANT_SECRET: PAYHERE_DEV_KEYS.merchantSecret,
+  };
+  const LOCAL_STACK = {
+    ...PROD,
+    ...TEST_TURNSTILE,
+    ...DEV_PAYHERE,
+    DEPLOY_ENVIRONMENT: "local",
+    SITE_URL: "http://127.0.0.1:3100",
+    STORAGE_DRIVER: "local",
+    NEXT_PUBLIC_IMAGE_BASE_URL: "/dev-uploads",
+  };
+
+  it("AU-06 SEC-07 B08 B10 production (the default) allows no stand-in at all", () => {
+    const env = parseEnv(PROD);
+    expect(env.DEPLOY_ENVIRONMENT).toBe("production");
+    for (const standIn of ["turnstile-test-keys", "smtp-email", "payhere-dev-keys", "local-storage"] as const)
+      expect(standInAllowed(env, standIn)).toBe(false);
+    expect(problems(() => parseEnv({ ...PROD, ...TEST_TURNSTILE, ...DEV_PAYHERE, STORAGE_DRIVER: "local" }))).toEqual(
+      expect.arrayContaining([
+        "TURNSTILE_SITE_KEY: must not be a Cloudflare test key in production",
+        "PAYHERE_MERCHANT_ID: must not be the development stand-in in production",
+        "STORAGE_DRIVER: must be r2 in production (B09)",
+      ]),
+    );
+    expect(standInsInUse(env)).toEqual([]);
+  });
+
+  it("AU-06 B10 staging may use Turnstile's test keys and Mailpit, but not the PayHere stand-in or local storage", () => {
+    const staging = { ...PROD, ...TEST_TURNSTILE, DEPLOY_ENVIRONMENT: "staging", SMTP_URL: "smtp://mailpit:1025" };
+    const env = parseEnv(staging);
+    expect(() => assertEmailConfig(env)).not.toThrow();
+    expect(standInsInUse(env)).toEqual(["turnstile-test-keys", "smtp-email"]);
+    expect(problems(() => assertEmailConfig(parseEnv({ ...staging, SMTP_URL: undefined })))).toEqual([
+      "SMTP_URL: is required when EMAIL_DRIVER=smtp in production (B15)",
+    ]);
+    expect(problems(() => parseEnv({ ...staging, ...DEV_PAYHERE }))).toEqual([
+      "PAYHERE_MERCHANT_ID: must not be the development stand-in in production",
+      "PAYHERE_MERCHANT_SECRET: must not be the development stand-in in production",
+    ]);
+    expect(problems(() => parseEnv({ ...staging, STORAGE_DRIVER: "local" }))).toEqual([
+      "STORAGE_DRIVER: must be r2 in production (B09)",
+    ]);
+  });
+
+  it("PAY-02 a site that can take real money never runs with stand-ins", () => {
+    for (const deploy of ["staging", "local"])
+      expect(problems(() => parseEnv({ ...PROD, DEPLOY_ENVIRONMENT: deploy, PAYHERE_MODE: "live" }))).toContain(
+        "DEPLOY_ENVIRONMENT: must be production when PAYHERE_MODE=live (B15)",
+      );
+    expect(() => parseEnv({ ...PROD, PAYHERE_MODE: "live" })).not.toThrow();
+  });
+
+  it("SEC-07 B08 the local stack may use every stand-in, only with SITE_URL on localhost", () => {
+    const env = parseEnv({ ...LOCAL_STACK, SMTP_URL: "smtp://127.0.0.1:1025" });
+    expect(standInsInUse(env)).toEqual(["turnstile-test-keys", "smtp-email", "payhere-dev-keys", "local-storage"]);
+    expect(() => assertEmailConfig(env)).not.toThrow();
+    expect(problems(() => parseEnv({ ...LOCAL_STACK, SITE_URL: "https://staging.ceyliving.lk" }))).toEqual([
+      "DEPLOY_ENVIRONMENT: local needs SITE_URL on localhost or 127.0.0.1 (B15)",
+    ]);
+    // The still-required production secrets stay required: only the four stand-ins are relaxed.
+    expect(problems(() => parseEnv({ ...LOCAL_STACK, BETTER_AUTH_SECRET: undefined }))).toEqual([
+      "BETTER_AUTH_SECRET: is required in production (B05a)",
+    ]);
+  });
+
+  it("12.3 DEPLOY_ENVIRONMENT changes nothing outside production and refuses unknown names", () => {
+    const dev = parseEnv({ NODE_ENV: "development", DEPLOY_ENVIRONMENT: "production" });
+    expect(standInAllowed(dev, "payhere-dev-keys")).toBe(true);
+    expect(standInsInUse(dev)).toEqual([]);
+    expect(problems(() => parseEnv({ DEPLOY_ENVIRONMENT: "prod" }))[0]).toMatch(/^DEPLOY_ENVIRONMENT: /);
   });
 });

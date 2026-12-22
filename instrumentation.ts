@@ -14,6 +14,13 @@ export async function register() {
       console.error(error.message);
       process.exit(1);
     }
+    // B15 (D1): a staging or local production stack says loudly which development stand-ins it runs with.
+    const { getEnv, standInsInUse } = await import("./lib/env");
+    const standIns = standInsInUse(getEnv());
+    if (standIns.length) {
+      const { logger } = await import("./lib/server/observability/logger");
+      logger.warn({ deployEnvironment: getEnv().DEPLOY_ENVIRONMENT, standIns }, "env.relaxed");
+    }
     // B14 (BE-09): drop the catalogue pages prerendered at build time once the server listens (not during the build,
     // and not awaited: register must finish before the server starts listening). Exits if it never succeeds.
     if (process.env.NODE_ENV === "production" && process.env.NEXT_PHASE !== "phase-production-build") {

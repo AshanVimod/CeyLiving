@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { loadStoreData } from "@/lib/server/db/load-seed";
+import { loadStoreData, syncLaunchCategories } from "@/lib/server/db/load-seed";
 import { ConflictError } from "@/lib/server/errors";
 import * as catalogueRepo from "@/lib/server/repositories/catalogue";
 import { buildSeed } from "@/prisma/seed-data";
@@ -39,6 +39,19 @@ describe("seed loader and database errors (PostgreSQL only)", () => {
     expect(first.categories).toBe(12);
     expect(first.shops).toBe(seed.shops.length);
     expect(first.products).toBe(seed.products.length);
+  });
+
+  it("DB-04 B15 categories:sync fills a migrated, never-seeded database and changes nothing when run again", async () => {
+    await loadStoreData(migrator, buildSeed(new Date()), { replace: true });
+    await migrator.$executeRawUnsafe(
+      `TRUNCATE "products", "categories" CASCADE`, // what a new staging or production database looks like
+    );
+    expect(await syncLaunchCategories(migrator)).toEqual({ inserted: 12, updated: 0 });
+    // A renamed category is put back from code; nothing is ever deleted, and no row is duplicated.
+    await migrator.category.update({ where: { slug: "wood-carvings" }, data: { name: "Old name" } });
+    expect(await syncLaunchCategories(migrator)).toEqual({ inserted: 0, updated: 12 });
+    expect((await migrator.category.findUnique({ where: { slug: "wood-carvings" } }))?.name).toBe("Wood Carvings");
+    expect(await migrator.category.count()).toBe(12);
   });
 
   it("DB-04 without `replace` the loader refuses a database that already has data", async () => {

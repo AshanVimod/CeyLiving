@@ -1,4 +1,4 @@
-import { assertEmailConfig, getEnv } from "@/lib/env";
+import { assertEmailConfig, getEnv, standInsInUse } from "@/lib/env";
 import { disconnectAppClient } from "@/lib/server/db/tx";
 import { createLogger } from "@/lib/server/observability/logger";
 import { startWorker } from "./worker";
@@ -22,6 +22,9 @@ async function main() {
     },
     "email.config",
   );
+  // B15 (D1): staging and the local stack name the development stand-ins they run with.
+  const standIns = standInsInUse(env);
+  if (standIns.length) log.warn({ deployEnvironment: env.DEPLOY_ENVIRONMENT, standIns }, "env.relaxed");
   const worker = await startWorker({ connectionString: env.DATABASE_URL, log, concurrency: env.WORKER_CONCURRENCY });
 
   // JOB-07: on SIGTERM (Docker, deploys) or Ctrl+C, stop taking jobs and let running ones finish (up to 30 seconds).

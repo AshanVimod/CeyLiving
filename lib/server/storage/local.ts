@@ -2,7 +2,7 @@ import "server-only";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Env } from "@/lib/env";
+import { type Env, standInAllowed } from "@/lib/env";
 import {
   assertKey,
   isPrivateKey,
@@ -67,9 +67,12 @@ export function verifyLocalTicket(env: Env, params: URLSearchParams, now = Date.
   return given.length === expected.length && timingSafeEqual(given, expected) ? ticket : undefined;
 }
 
-/** The local driver is for development and tests only (lib/env.ts refuses it in production as well). */
+/**
+ * The local driver is for development and tests, and for the local production stack of the end-to-end journey
+ * (B15, DEPLOY_ENVIRONMENT=local). lib/env.ts refuses it in every other production deployment as well.
+ */
 export function isLocalDriverOn(env: Env): boolean {
-  return env.STORAGE_DRIVER === "local" && env.NODE_ENV !== "production";
+  return env.STORAGE_DRIVER === "local" && standInAllowed(env, "local-storage");
 }
 
 /**

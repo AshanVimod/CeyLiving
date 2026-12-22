@@ -12,7 +12,8 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: ["./vitest.setup.ts"],
     include: ["**/*.test.{ts,tsx}"],
-    exclude: ["node_modules", ".next"],
+    // B15: e2e/ holds the Playwright journey (npm run e2e:local), never run by Vitest.
+    exclude: ["node_modules", ".next", ".next-e2e", "e2e"],
     // One PostgreSQL container for the whole run (Docker required); each test file copies the migrated database.
     globalSetup: ["./test/global-setup.ts"],
     hookTimeout: 60_000,

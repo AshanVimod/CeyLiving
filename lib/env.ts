@@ -53,6 +53,46 @@ const fieldKey = z
   .string()
   .refine(isFieldKey, { error: "must be 32 random bytes in base64 (openssl rand -base64 32)" });
 
+/**
+ * B15 (D1): the development stand-ins a production build may use, by DEPLOY_ENVIRONMENT. Production allows none.
+ * Staging (a sandbox-only site behind Cloudflare Access) may use Turnstile's test keys and SMTP (its own Mailpit), so
+ * the end-to-end journey can sign up and read the email. A local production stack (SITE_URL on localhost) may also
+ * use the PayHere stand-in and the local storage driver. Outside production every stand-in is allowed, as before.
+ */
+export type StandIn = "turnstile-test-keys" | "smtp-email" | "payhere-dev-keys" | "local-storage";
+
+const STAND_INS_BY_DEPLOY: Record<"production" | "staging" | "local", readonly StandIn[]> = {
+  production: [],
+  staging: ["turnstile-test-keys", "smtp-email"],
+  local: ["turnstile-test-keys", "smtp-email", "payhere-dev-keys", "local-storage"],
+};
+
+/** True when this process may use the stand-in (B15, D1). */
+export function standInAllowed(env: Pick<Env, "NODE_ENV" | "DEPLOY_ENVIRONMENT">, standIn: StandIn): boolean {
+  return env.NODE_ENV !== "production" || STAND_INS_BY_DEPLOY[env.DEPLOY_ENVIRONMENT].includes(standIn);
+}
+
+/** The stand-ins a production process actually has on, for the start-up warning (empty in real production). */
+export function standInsInUse(env: Env): StandIn[] {
+  if (env.NODE_ENV !== "production") return [];
+  const inUse: StandIn[] = [];
+  if (
+    Object.values(TURNSTILE_TEST_KEYS).some((key) => key === env.TURNSTILE_SITE_KEY || key === env.TURNSTILE_SECRET_KEY)
+  )
+    inUse.push("turnstile-test-keys");
+  if (env.EMAIL_DRIVER === "smtp") inUse.push("smtp-email");
+  if (
+    Object.values(PAYHERE_DEV_KEYS).some(
+      (key) => key === env.PAYHERE_MERCHANT_ID || key === env.PAYHERE_MERCHANT_SECRET,
+    )
+  )
+    inUse.push("payhere-dev-keys");
+  if (env.STORAGE_DRIVER === "local") inUse.push("local-storage");
+  return inUse.filter((standIn) => standInAllowed(env, standIn));
+}
+
+const LOCAL_SITE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+
 const R2_KEYS = [
   "R2_ACCOUNT_ID",
   "R2_ACCESS_KEY_ID",
@@ -64,6 +104,11 @@ const R2_KEYS = [
 export const envSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+    // B15 (D1): which deployment a production build is. `production` (default) allows no development stand-ins;
+    // `staging` (PAYHERE_MODE=sandbox only) allows Turnstile's test keys and SMTP email; `local` (SITE_URL on
+    // localhost only) also allows the PayHere stand-in and local storage, for the end-to-end journey. Ignored outside
+    // NODE_ENV=production. See standInAllowed.
+    DEPLOY_ENVIRONMENT: z.enum(["production", "staging", "local"]).default("production"),
     // AU-09: development-only demo sign-in. Validated here; the session code uses it from B05.
     ENABLE_DEMO_LOGIN: flag,
     // DB-10: the app connects as ceyliving_app (data rights only). Required in production; `npm run setup` sets it.
@@ -209,6 +254,21 @@ export const envSchema = z
         ctx.addIssue({ code: "custom", path: ["IP_HASH_KEY"], message: "must not be the development stand-in" });
       }
     }
+    if (env.NODE_ENV === "production" && env.DEPLOY_ENVIRONMENT !== "production" && env.PAYHERE_MODE !== "sandbox") {
+      // B15: a site that can take real money never runs with test stand-ins.
+      ctx.addIssue({
+        code: "custom",
+        path: ["DEPLOY_ENVIRONMENT"],
+        message: "must be production when PAYHERE_MODE=live (B15)",
+      });
+    }
+    if (env.NODE_ENV === "production" && env.DEPLOY_ENVIRONMENT === "local" && !LOCAL_SITE.test(env.SITE_URL)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["DEPLOY_ENVIRONMENT"],
+        message: "local needs SITE_URL on localhost or 127.0.0.1 (B15)",
+      });
+    }
     if (env.NODE_ENV === "production" && env.ENABLE_DEMO_LOGIN) {
       ctx.addIssue({
         code: "custom",
@@ -225,14 +285,14 @@ export const envSchema = z
     for (const key of ["TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"] as const) {
       if (env.NODE_ENV !== "production") continue;
       if (!env[key]) ctx.addIssue({ code: "custom", path: [key], message: "is required in production (AU-06)" });
-      else if (Object.values(TURNSTILE_TEST_KEYS).includes(env[key])) {
+      else if (Object.values(TURNSTILE_TEST_KEYS).includes(env[key]) && !standInAllowed(env, "turnstile-test-keys")) {
         ctx.addIssue({ code: "custom", path: [key], message: "must not be a Cloudflare test key in production" });
       }
     }
     for (const key of ["PAYHERE_MERCHANT_ID", "PAYHERE_MERCHANT_SECRET"] as const) {
       if (env.NODE_ENV !== "production") continue;
       if (!env[key]) ctx.addIssue({ code: "custom", path: [key], message: "is required in production (B08)" });
-      else if (Object.values(PAYHERE_DEV_KEYS).includes(env[key])) {
+      else if (Object.values(PAYHERE_DEV_KEYS).includes(env[key]) && !standInAllowed(env, "payhere-dev-keys")) {
         ctx.addIssue({ code: "custom", path: [key], message: "must not be the development stand-in in production" });
       }
     }
@@ -243,7 +303,7 @@ export const envSchema = z
         message: "set both PAYHERE_APP_ID and PAYHERE_APP_SECRET, or neither",
       });
     }
-    if (env.NODE_ENV === "production" && env.STORAGE_DRIVER === "local") {
+    if (env.STORAGE_DRIVER === "local" && !standInAllowed(env, "local-storage")) {
       ctx.addIssue({ code: "custom", path: ["STORAGE_DRIVER"], message: "must be r2 in production (B09)" });
     }
     if (env.STORAGE_DRIVER === "r2") {
@@ -258,7 +318,11 @@ export const envSchema = z
         });
       }
     }
-    if (env.NODE_ENV === "production" && !env.NEXT_PUBLIC_IMAGE_BASE_URL.startsWith("https://")) {
+    if (
+      env.NODE_ENV === "production" &&
+      !env.NEXT_PUBLIC_IMAGE_BASE_URL.startsWith("https://") &&
+      !(env.STORAGE_DRIVER === "local" && standInAllowed(env, "local-storage"))
+    ) {
       ctx.addIssue({
         code: "custom",
         path: ["NEXT_PUBLIC_IMAGE_BASE_URL"],
@@ -268,7 +332,7 @@ export const envSchema = z
     if (env.NODE_ENV === "production" && !env.DATABASE_URL) {
       ctx.addIssue({ code: "custom", path: ["DATABASE_URL"], message: "is required in production (DB-10)" });
     }
-    const local = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(env.SITE_URL);
+    const local = LOCAL_SITE.test(env.SITE_URL);
     if (env.NODE_ENV === "production" && !env.SITE_URL.startsWith("https://") && !local) {
       ctx.addIssue({ code: "custom", path: ["SITE_URL"], message: "must be an https:// address in production" });
     }
@@ -347,8 +411,13 @@ export function assertEmailConfig(env: Env = getEnv()): void {
     problems.push("RESEND_API_KEY: is required when EMAIL_DRIVER=resend");
   }
   if (env.NODE_ENV === "production") {
-    if (env.EMAIL_DRIVER !== "resend") problems.push("EMAIL_DRIVER: must be resend in production (B10)");
-    if (TEST_SENDER.test(env.EMAIL_FROM)) problems.push("EMAIL_FROM: must be an address on a real domain");
+    if (env.EMAIL_DRIVER === "smtp" && standInAllowed(env, "smtp-email")) {
+      // B15: staging and the local stack send to their own Mailpit; without an address every email would be lost.
+      if (!env.SMTP_URL) problems.push("SMTP_URL: is required when EMAIL_DRIVER=smtp in production (B15)");
+    } else {
+      if (env.EMAIL_DRIVER !== "resend") problems.push("EMAIL_DRIVER: must be resend in production (B10)");
+      if (TEST_SENDER.test(env.EMAIL_FROM)) problems.push("EMAIL_FROM: must be an address on a real domain");
+    }
   }
   if (problems.length) throw new EnvError(problems);
 }

@@ -26,6 +26,10 @@
     "db:migrate": "prisma migrate dev",
     "db:seed": "tsx --conditions=react-server --env-file-if-exists=.env.local prisma/seed.ts",
     "db:reset": "prisma migrate reset --force && npm run jobs:migrate && npm run db:seed",
+    "admin:grant": "tsx --conditions=react-server --env-file-if-exists=.env.local scripts/grant-admin.ts",
+    "categories:sync": "tsx --conditions=react-server --env-file-if-exists=.env.local scripts/categories-sync.ts",
+    "e2e:local": "node scripts/e2e-local.mjs",
+    "e2e:staging": "playwright test",
     "payouts:reencrypt": "tsx --conditions=react-server --env-file-if-exists=.env.local scripts/payouts-reencrypt.ts",
     "jobs:migrate": "tsx --env-file-if-exists=.env.local worker/migrate-cli.ts",
     "load:k6": "docker run --rm -i -e BASE_URL -e RATE -e DURATION -e SESSION_COOKIE grafana/k6:0.54.0 run - < scripts/load/catalogue.k6.js"
@@ -54,6 +58,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.0",
     "@tailwindcss/turbopack": "^4",
     "@testcontainers/postgresql": "12.2.1",
     "@testing-library/dom": "^10.4.2",

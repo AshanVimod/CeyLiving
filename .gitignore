@@ -15,6 +15,10 @@
 
 # next.js
 /.next/
+# B15: the local end-to-end stack's build (npm run e2e:local) and Playwright's results
+/.next-e2e/
+/test-results/
+/playwright-report/
 /out/
 
 # production

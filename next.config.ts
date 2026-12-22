@@ -48,6 +48,8 @@ const securityHeaders = [
 const siteHost = new URL(process.env.SITE_URL || "http://localhost:3000").host;
 
 const nextConfig: NextConfig = {
+  // B15: the local end-to-end stack (`npm run e2e:local`) builds into its own folder, so the dev server's .next stays.
+  distDir: process.env.NEXT_DIST_DIR || ".next",
   // B14 (17.2): the Docker image runs .next/standalone/server.js with only the traced files, not all of node_modules.
   output: "standalone",
   // B14: the commit the image was built from (Dockerfile build argument). A browser still holding an older version

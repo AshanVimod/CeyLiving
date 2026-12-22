@@ -19,6 +19,7 @@ How CeyLiving runs in staging and production, and what to do when something has 
 11. [Breach response](#11-breach-response)
 12. [Scaling](#12-scaling)
 13. [Running it on your computer](#13-running-it-on-your-computer)
+14. [End-to-end journey](#14-end-to-end-journey)
 
 ## 1. How it runs
 
@@ -58,6 +59,11 @@ Once per server; most of it once per environment.
    - **SSH tunnel, one for the server** (runs on the host: `cloudflared service install <token>`): public hostnames `ssh-staging.yourdomain` and `ssh-production.yourdomain`, both to `ssh://localhost:22`.
 
    In Access, protect all of staging and both SSH hostnames. Create a **service token** for GitHub and allow it in those policies (plus your own email for staging).
+
+   **Staging also needs (B15):**
+   - **PayHere's notifications let through.** PayHere's server posts to `/api/payments/payhere/notify` without an Access token, so without this every sandbox payment on staging stays unpaid. In Access, add a self-hosted application for exactly `staging.yourdomain/api/payments/payhere/notify` with one policy, action **Bypass**, include **Everyone**. Nothing else bypasses Access. (The route checks PayHere's signature on every notification, PAY-03; production has no Access in front, so it needs nothing.)
+   - **Its Mailpit.** Add the public hostname `mail-staging.yourdomain` to the staging site tunnel, pointing at `http://mailpit:8025`, and put it under the same Access policy as staging (your email and the service token). Start it once: `docker compose --profile staging up -d mailpit` in `/opt/ceyliving/staging` (it then restarts with the server; `deploy.sh` leaves it alone).
+   - **Its settings:** in `env/common.env`, `DEPLOY_ENVIRONMENT=staging` and Cloudflare's Turnstile test keys (`1x00000000000000000000AA` / `1x0000000000000000000000000000000AA`); in `env/worker.env`, `EMAIL_DRIVER=smtp` and `SMTP_URL=smtp://mailpit:1025` instead of the Resend lines. The app refuses `DEPLOY_ENVIRONMENT=staging` unless `PAYHERE_MODE=sandbox`, and logs `env.relaxed` at start. **Never** set it on production. To check real email delivery on staging, switch the worker back to Resend for that test.
 7. **Deploy keys.** On your computer, `ssh-keygen -t ed25519 -f deploy-staging -C deploy-staging` (and `deploy-production`). In `/home/deploy/.ssh/authorized_keys`, one line each:
    ```
    command="/opt/ceyliving/bin/deploy.sh staging",restrict ssh-ed25519 AAAA… deploy-staging
@@ -65,7 +71,12 @@ Once per server; most of it once per environment.
    ```
    The key then can only run the deploy script for its environment, with no shell, forwarding or terminal. The private keys go into GitHub (section 3) and nowhere else.
 8. **Backups.** Section 7.
-9. **Monitoring.** UptimeRobot (or Better Stack) on `https://yourdomain/api/ready` and `https://yourdomain/api/health/worker`, alerts to your phone. The app's own alerts (OPS-06) email the admins.
+9. **First admin.** A new database has no admin, and only an admin can make another. Sign up on the site with the admin's own email and confirm it, then on the server, in the environment's folder:
+   ```bash
+   docker compose run --rm --no-deps worker node --conditions=react-server dist/grant-admin.mjs you@yourdomain "First admin"
+   ```
+   It prints `{"userId":"…","outcome":"granted"}`, ends that account's sessions and writes `user.role_changed` to the audit log (shown as a system change, with the reason). Sign in again and set up two-step sign-in (`/account/two-step`), which `/admin` requires. More admins are made in `/admin/users`. On staging, make one more admin for the end-to-end journey (section 14). Locally: `npm run admin:grant -- <email> "<reason>"`.
+10. **Monitoring.** UptimeRobot (or Better Stack) on `https://yourdomain/api/ready` and `https://yourdomain/api/health/worker`, alerts to your phone. The app's own alerts (OPS-06) email the admins.
 
 ## 3. Deploy workflow
 
@@ -92,7 +103,7 @@ What `deploy.sh` does, in order:
 1. Checks the tag (`<40-hex commit>-<environment>`, matching the key's environment), takes the environment's lock.
 2. Pulls the app and backup images.
 3. Checks that the server's `docker-compose.yml` is identical to the one inside the image. If not, it stops with `compose_file_differs`: copy the file from that commit to the server, then run the deploy again.
-4. **Runs `migrate` with the new image.** If it fails, it stops: nothing has been switched and the old version keeps serving.
+4. **Runs `migrate` with the new image:** the migrations, the job queue's tables, then `categories-sync` (B15: inserts the launch categories from `lib/data/categories.ts` and updates changed ones; never deletes. A new database has none, and no item can be posted without them). If it fails, it stops: nothing has been switched and the old version keeps serving.
 5. Starts web, worker and tunnel on the new image and waits until web is healthy (`/api/ready`, up to 3 minutes). If it isn't, it starts the previous image again and reports `not_ready`.
 6. Records the new tag (`.deploy/current.env`, the old one in `previous.env`).
 7. Warms the cache: requests every address in `/sitemap.xml` from inside the web container, two at a time (about 3–4 minutes at 1,000 items; failures are reported, not fatal).
@@ -233,3 +244,32 @@ To check the image and the compose file locally (the dev PostgreSQL from `npm ru
 1. `env/` (git-ignored): an **empty** build database: `docker exec ceyliving-dev-postgres-1 psql -U ceyliving_migrator -d postgres -c "CREATE DATABASE ceyliving_build"`, then `npx prisma migrate deploy` with `DATABASE_MIGRATION_URL` pointing at it (never seed it). Copy `infra/env/build.env.example` to `env/build.env` (it points there through `host.docker.internal`), and the other examples to `env/*.env` with local values: a copy of the dev database (`CREATE DATABASE ceyliving_local TEMPLATE ceyliving`) through `host.docker.internal:15432`, `SITE_URL=http://localhost:3000`, generated secrets, `STORAGE_DRIVER=r2` with placeholder bucket values, and `EMAIL_DRIVER=resend` with a placeholder `re_…` key (production refuses `smtp`; sends will fail, which is fine locally).
 2. `npm run docker:build` (the image `ceyliving:local`) and `npm run docker:build:backup`.
 3. `CEYLIVING_IMAGE=ceyliving:local docker compose up -d`. `docker compose ps` shows no published ports. Without a real `TUNNEL_TOKEN` the tunnel restarts in a loop; everything else runs. To open a page, ask from inside the network: `docker compose exec web node -e "fetch('http://127.0.0.1:3000/api/ready').then(r=>r.text()).then(console.log)"`.
+
+## 14. End-to-end journey
+
+B15 (backend plan 16): one Playwright test walks the whole marketplace in a real browser: a maker signs up and confirms the email, applies with photos, an admin approves, the seller sets up two-step sign-in, the shop profile, bank details and an item with a photo, the admin approves the item, a buyer signs up, buys and pays, the seller accepts and dispatches, the buyer confirms delivery and reviews, asks a question that the seller answers, reports the answer, and the admin hides it. Every step names its rules. Code: `e2e/journey.spec.ts`, helpers in `e2e/support/`. Not part of `npm test`.
+
+**Locally, against a production build** (Docker running; about 6 minutes, of which the build is most):
+
+```bash
+npm run e2e:local
+```
+
+`scripts/e2e-local.mjs` starts Mailpit and PostgreSQL (`npm run db:up`), recreates the throwaway database `ceyliving_e2e` (migrated, job queue installed, categories synced, never seeded: like a new production database), builds into `.next-e2e/` (your `.next` is untouched), starts `next start` on http://127.0.0.1:3100 and the worker with `NODE_ENV=production` and `DEPLOY_ENVIRONMENT=local`, runs the journey, and stops everything. Secrets are generated per run. Locally the test stands in for PayHere: it catches the form post to PayHere, checks its hash, and posts the signed notification PayHere would send (twice, to check PAY-04). The admin is made with `admin:grant`, as on a real server. Options: `-- --no-build` reuses the last build, `-- --serve` starts the stack and keeps it running for a look around (Ctrl+C stops it), anything else goes to `playwright test` (for example `-- --headed`). On failure: `npx playwright show-report`, the trace in `test-results/playwright/`, and the logs in `test-results/e2e-web.log` and `e2e-worker.log`.
+
+**Against staging** (after section 2's staging steps): set these, then `npm run e2e:staging`:
+
+| Setting | Value |
+| --- | --- |
+| `BASE_URL` | `https://staging.yourdomain` |
+| `MAILPIT_URL` | `https://mail-staging.yourdomain` |
+| `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | An Access service token allowed on staging and its Mailpit (its own, not GitHub's) |
+| `E2E_ADMIN_EMAIL`, `E2E_ADMIN_PASSWORD`, `E2E_ADMIN_TOTP_SECRET` | A staging admin made for the test (section 2, step 9) and the typed key from its authenticator set-up. Staging only; keep them in the password manager |
+
+The Access headers are sent only to the staging and Mailpit addresses, never to PayHere or Cloudflare's Turnstile. On staging the buyer pays on PayHere's real sandbox page with PayHere's published test Visa (`e2e/support/payhere.ts`). **That step has not been run yet:** if PayHere's sandbox page names its fields differently, adjust `payOnSandbox` on the first run. Each run creates its own accounts named `e2e-<run id>-…@ceyliving-e2e.test`, a shop, an item and an order on staging; they can stay (staging data is disposable) or be deleted from `/admin/users`. Two runs within 15 minutes from one address can hit the sign-up limit (AU-06: 5 per 15 minutes); wait, or run from another network.
+
+Record each staging run here:
+
+| Date | Commit | Result | Notes |
+| --- | --- | --- | --- |
+| | | | |

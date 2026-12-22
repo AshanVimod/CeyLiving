@@ -35,6 +35,12 @@ export async function findUserById(tx: Tx, id: string): Promise<User | undefined
   return row ? toUser(row) : undefined;
 }
 
+/** B15: one user by sign-in email (stored lower-case by Better Auth), for the admin:grant ops command. */
+export async function findUserByEmail(tx: Tx, email: string): Promise<User | undefined> {
+  const row = await clientOf(tx).user.findUnique({ where: { email: email.trim().toLowerCase() } });
+  return row ? toUser(row) : undefined;
+}
+
 /** Display names for several users in one query (B13); unknown IDs are left out. */
 export async function userNamesByIds(tx: Tx, ids: string[]): Promise<Map<string, string>> {
   if (!ids.length) return new Map();
